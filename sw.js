@@ -1,4 +1,4 @@
-const version='swell-bali-v3';
+const version='swell-bali-v4';
 const files=['./','./index.html','./style.css','./data.js','./maps.js','./app.js','./sea.svg','./voice.bin','./icon.png','./app.webmanifest','./manrope.woff2','./OFL.txt'];
 self.addEventListener('install',e=>e.waitUntil((async()=>{
  const cache=await caches.open(version);

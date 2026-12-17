@@ -33,7 +33,7 @@ const titles=['Курс','Игры','Словарь','Прогресс'];
 const parts=['Знакомство','На слух','Вспомни сам','С тренером'];
 const words=course.flatMap((l,n)=>l.slice(2,10).map((w,j)=>{const [en,ru]=w.split('=');return {id:n*8+j,n,en,ru}}));
 const key='swell-bali-1',day=86400000;
-let db={xp:0,level:0,done:{},fav:[],stats:{},resume:{},seconds:0,days:[],best:0};
+let db={xp:0,level:0,done:{},fav:[],stats:{},resume:{},seconds:0,days:[],best:0,effects:true};
 try{Object.assign(db,JSON.parse(localStorage.getItem(key)||'{}'))}catch{}
 let page=0,lesson=null,game=null,mode='level',term='',off='Загрузка…',ready=false,timer,toastTimer;
 function notify(msg){const el=$('aside');el.textContent=msg;el.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,3200)}
@@ -49,6 +49,59 @@ function record(id,ok){
 let lastTick=Date.now();
 setInterval(()=>{let now=Date.now();if(game&&!document.hidden&&now-lastTick<6500){db.seconds+=Math.round((now-lastTick)/1000);save()}lastTick=now},5000);
 let bank,player=new Audio(),url;
+let audioContext,spokenAnswer,voiceRequest=0;
+function stopVoice(){
+ voiceRequest++;
+ player.pause();
+ spokenAnswer?.stop();
+ spokenAnswer=null
+}
+function chime(ctx,ok){
+ const t=ctx.currentTime;
+ function note(offset,from,to,volume,length){
+  const osc=ctx.createOscillator(),gain=ctx.createGain(),start=t+offset;
+  osc.frequency.setValueAtTime(from,start);
+  osc.frequency.exponentialRampToValueAtTime(to,start+.043);
+  gain.gain.setValueAtTime(0,start);
+  gain.gain.linearRampToValueAtTime(volume,start+.007);
+  gain.gain.exponentialRampToValueAtTime(.0001,start+length);
+  osc.connect(gain).connect(ctx.destination);
+  osc.start(start);
+  osc.stop(start+length)
+ }
+ if(ok){
+  // A rising droplet followed by a quiet bell and its overtone.
+  note(0,480,880,.16,.135);
+  note(.075,1318,1318,.10,.245);
+  note(.075,2648,2648,.022,.13)
+ }else{
+  note(0,520,392,.135,.145);
+  note(.083,349,294,.105,.18)
+ }
+}
+async function answerSound(ok,text){
+ stopVoice();
+ if(!db.effects){if(text)play(text);return}
+ const request=voiceRequest;
+ try{
+  const ctx=audioContext??=new AudioContext();
+  if(ctx.state!=='running')await ctx.resume();
+  if(request!==voiceRequest)return;
+  chime(ctx,ok);
+  if(!text)return;
+  // Schedule the word on the same audio clock. Skip it if the learner moved on.
+  const start=ctx.currentTime+.205;
+  const [a,b]=clips[text];
+  const buffer=await ctx.decodeAudioData(await bank.slice(a,b).arrayBuffer());
+  if(request!==voiceRequest)return;
+  spokenAnswer=ctx.createBufferSource();
+  spokenAnswer.buffer=buffer;
+  spokenAnswer.connect(ctx.destination);
+  spokenAnswer.start(Math.max(start,ctx.currentTime))
+ }catch{
+  if(text&&request===voiceRequest)play(text)
+ }
+}
 async function loadAudio(){
  const response=await fetch('voice.bin');if(!response.ok)throw Error();
  bank=await response.blob();if(bank.size!==Math.max(...Object.values(clips).map(p=>p[1]))){bank=null;throw Error()}
@@ -56,7 +109,7 @@ async function loadAudio(){
 function play(t,slow=false){
  if(!bank){notify('Звук ещё загружается. Попробуй снова.');return}
  if(!clips[t])return;
- player.pause();if(url)URL.revokeObjectURL(url);
+ stopVoice();if(url)URL.revokeObjectURL(url);
  const [a,b]=clips[t];url=URL.createObjectURL(bank.slice(a,b,'audio/mpeg'));player.src=url;
  player.playbackRate=slow?.75:1;player.play().catch(e=>{if(e.name!=='AbortError')notify('Нажми на динамик, чтобы включить звук.')})
 }
@@ -126,6 +179,7 @@ function progress(){
  return `<h1>Прогресс</h1><div class="summary"><div><b>${Object.keys(db.stats).length}</b>из 360 слов</div><div><b>${Math.floor(db.seconds/60)}</b>минут в игре</div><div><b>${db.days.length}</b>дней</div></div>
  ${levels.map((l,i)=>{let n=range(i).reduce((a,j)=>a+count(j),0);return `<div class="row"><b>${l}</b><small>${n*5} / 300 мин</small></div>${bar(n,60)}`}).join('')}
  <p>Каждый уровень рассчитан на 15 занятий по 20 минут. Полоски показывают пройденные части по плану. Сверху — фактическое время в упражнениях.</p>
+ <label class="row"><b>Звуки ответов</b><input type="checkbox" role="switch" id="effects" ${db.effects?'checked':''}></label>
  <h2>Повторение</h2><p>За верный ответ получаешь 2 XP. Повторения назначаются через 1, 3, 7, 14, 30 и 60 дней. После ошибки слово вернётся в игре и через 10 минут.</p>
  ${btn('review','Пора повторить · '+due().length,'primary')}<p>Рекорд в спринте · ${db.best}</p>
  <h2>${statusText()}</h2><p>После первого запуска дождись отметки "Офлайн готов" в приложении с домашнего экрана. На каждом устройстве свой прогресс. Очистка данных сайта может удалить его и загруженные уроки.</p>
@@ -232,6 +286,7 @@ function feedback(ok,el){
  persist();
  if(q.k==='map')document.querySelector('[data-act="choose:'+w.id+'"]').classList.add('right');
  if(el)el.classList.add(ok?'right':'wrong');
+ if(q.k!=='pair')answerSound(ok,game.end?null:en);
  if(game.end){
   if(!ok)notify(w.en+' · '+w.ru);
   const old=game;setTimeout(()=>{if(old===game)advance()},ok?300:950);return
@@ -239,7 +294,6 @@ function feedback(ok,el){
  const box=$('#feedback');box.className=ok?'right':'wrong';
  box.innerHTML=`<b>${ok?'Верно!':q.retry?'Повтори ещё раз позже':'Вернёмся к этому ещё раз'}</b>${q.k==='pair'?'':`<div>${en} ${tool('correct','sound','Прослушать ответ')}</div>${ru}`}${btn('next','Дальше '+icon('arrow',19),'primary')}`;
  document.querySelectorAll('#body button,#body input').forEach(e=>e.disabled=true);
- if(q.k!=='pair')play(en);
  box.scrollIntoView({block:'nearest'})
 }
 function match(el,col,id){
@@ -251,17 +305,18 @@ function match(el,col,id){
  if(other.id===id){
  matched.push(id);[el,other.el].forEach(b=>{b.classList.add('matched');b.disabled=true});
  if(!wrongPair.has(id))record(id,true);
- play(words[id].en);
+ answerSound(true,words[id].en);
  if(matched.length===q.set.length)feedback(!wrongPair.size)
  }else{
+ answerSound(false);
  [id,other.id].forEach(i=>{if(!wrongPair.has(i))record(i,false);wrongPair.add(i)});
  [el,other.el].forEach(b=>{b.classList.add('wrong');setTimeout(()=>b.classList.remove('wrong'),400)})
  }
  persist()
 }
-function advance(){player.pause();game.index++;step()}
+function advance(){stopVoice();game.index++;step()}
 function finish(){
- const g=game;game=null;clearInterval(timer);player.pause();
+ const g=game;game=null;clearInterval(timer);stopVoice();
  let title='Раунд завершён',action='close',caption='Готово';
  if(g.n!=null){
  if(g.p===count(g.n)){
@@ -276,7 +331,10 @@ function finish(){
  if(g.end)db.best=Math.max(db.best,g.hits);
  save();main.innerHTML=`<div class="finish"><img src="icon.png" alt=""><h1>${title}</h1><p>Верно · ${g.hits} &nbsp; Ошибок · ${g.miss}</p><p>${g.end?'Рекорд · '+db.best:db.xp+' XP всего'}</p>${btn(action,caption,'primary')}${g.n!=null&&action!=='close'?btn('close','К плану занятий','link'):''}</div>`;window.scrollTo(0,0)
 }
-document.addEventListener('change',e=>{if(e.target.id==='pool'){mode=e.target.value;render(false)}});
+document.addEventListener('change',e=>{
+ if(e.target.id==='pool'){mode=e.target.value;render(false)}
+ if(e.target.id==='effects'){db.effects=e.target.checked;save();if(db.effects)answerSound(true)}
+});
 document.addEventListener('input',e=>{if(e.target.id==='query'){term=e.target.value;search()}});
 document.addEventListener('submit',e=>{
  e.preventDefault();if(!game||locked)return;
@@ -287,12 +345,12 @@ document.addEventListener('click',e=>{
  const el=e.target.closest('button[data-act]');if(!el||el.disabled)return;
  const [a,v,z]=el.dataset.act.split(':'),i=Number(v);
  switch(a){
- case 'nav':page=i;mode='level';term='';lesson=null;player.pause();render();break;
+ case 'nav':page=i;mode='level';term='';lesson=null;stopVoice();render();break;
  case 'offline':if(ready)notify('Все уроки и звук доступны без интернета.');else{page=3;render();window.scrollTo(0,document.body.scrollHeight)}break;
  case 'reload':location.reload();break;
  case 'level':db.level=i;save();render();break;
  case 'open':lesson=i;db.level=Math.floor(i/15);save();render();break;
- case 'close':player.pause();clearInterval(timer);game=null;lesson=null;render();break;
+ case 'close':stopVoice();clearInterval(timer);game=null;lesson=null;render();break;
  case 'start':start(i);break;
  case 'mini':if(v==='map')mapGame();else mini(v);break;
  case 'review':mini('reverse',due());break;
@@ -306,7 +364,7 @@ document.addEventListener('click',e=>{
  case 'flip':flipped=true;render(false);break;
  case 'again':case 'know':
  record(w.id,a==='know');if(a==='again'){game.miss++;retry()}else game.hits++;
- advance();break;
+ advance();answerSound(a==='know');break;
  case 'next':advance();break;
  case 'choose':feedback(i===(q.k==='talk'?12:w.id),el);break;
  case 'match':match(el,i,Number(z));break;
